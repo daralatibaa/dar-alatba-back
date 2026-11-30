@@ -1,3 +1,4 @@
+export { OPTIONS } from "@/lib/route";
 import { publicOk } from "@/lib/http";
 import { getPolicy } from "@/lib/policies";
 import { handle } from "@/lib/route";

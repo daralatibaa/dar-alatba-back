@@ -1,3 +1,4 @@
+export { OPTIONS } from "@/lib/route";
 import { getAnalytics } from "@/lib/analytics";
 import { ok } from "@/lib/http";
 import { handle } from "@/lib/route";

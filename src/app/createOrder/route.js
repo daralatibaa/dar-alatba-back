@@ -1,3 +1,4 @@
+export { OPTIONS } from "@/lib/route";
 import { readBody } from "@/lib/body";
 import { ok } from "@/lib/http";
 import { createOrder } from "@/lib/orders";

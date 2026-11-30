@@ -1,3 +1,4 @@
+export { OPTIONS } from "@/lib/route";
 import { readBody } from "@/lib/body";
 import { updateSize } from "@/lib/catalogService";
 import { ok } from "@/lib/http";

@@ -1,3 +1,4 @@
+export { OPTIONS } from "@/lib/route";
 import { listAnnouncements } from "@/lib/announcements";
 import { publicOk } from "@/lib/http";
 import { handle } from "@/lib/route";

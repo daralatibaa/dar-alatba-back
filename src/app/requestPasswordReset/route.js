@@ -1,3 +1,4 @@
+export { OPTIONS } from "@/lib/route";
 import { requestPasswordReset } from "@/lib/accounts";
 import { readBody } from "@/lib/body";
 import { ok } from "@/lib/http";

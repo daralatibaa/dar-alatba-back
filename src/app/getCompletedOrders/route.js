@@ -1,3 +1,4 @@
+export { OPTIONS } from "@/lib/route";
 import { ok } from "@/lib/http";
 import { listOrders } from "@/lib/orders";
 import { handle } from "@/lib/route";

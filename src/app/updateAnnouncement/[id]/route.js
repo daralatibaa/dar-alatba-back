@@ -1,3 +1,4 @@
+export { OPTIONS } from "@/lib/route";
 import { readBody } from "@/lib/body";
 import { updateAnnouncement } from "@/lib/announcements";
 import { ok } from "@/lib/http";

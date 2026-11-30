@@ -1,3 +1,4 @@
+export { OPTIONS } from "@/lib/route";
 import { readBeonWebhook } from "@/lib/beon";
 import { ok } from "@/lib/http";
 import { BeonEvent } from "@/lib/models";

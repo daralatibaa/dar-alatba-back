@@ -1,3 +1,4 @@
+export { OPTIONS } from "@/lib/route";
 import { publicOk } from "@/lib/http";
 import { handle } from "@/lib/route";
 import { getPublicStoreSettings } from "@/lib/store";

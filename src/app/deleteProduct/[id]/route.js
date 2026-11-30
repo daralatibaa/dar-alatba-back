@@ -1,3 +1,4 @@
+export { OPTIONS } from "@/lib/route";
 import { removeProduct } from "@/lib/catalogService";
 import { ok } from "@/lib/http";
 import { handle } from "@/lib/route";
