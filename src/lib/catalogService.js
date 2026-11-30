@@ -393,18 +393,17 @@ async function loadSoldUnitsMap() {
 }
 
 async function loadProducts(filter = {}) {
-  const cacheKey = `products:${JSON.stringify(filter || {})}`;
-  return cached(cacheKey, 60 * 1000, async () => {
-    const [products, byId, soldMap] = await Promise.all([
-      Product.find(filter).populate(productPopulate).sort({ createdAt: -1 }).lean(),
-      loadCategoryMap(),
-      loadSoldUnitsMap(),
-    ]);
-    return products.map((product) => {
-      const serialized = serializeProduct(product, byId);
-      serialized.soldUnits = soldMap.get(String(product._id)) || 0;
-      return serialized;
-    });
+  // Do not memory-cache the product list: Vercel has many instances, so stale
+  // caches hide admin create/edit/delete. soldUnits stays cached separately.
+  const [products, byId, soldMap] = await Promise.all([
+    Product.find(filter).populate(productPopulate).sort({ createdAt: -1 }).lean(),
+    loadCategoryMap(),
+    loadSoldUnitsMap(),
+  ]);
+  return products.map((product) => {
+    const serialized = serializeProduct(product, byId);
+    serialized.soldUnits = soldMap.get(String(product._id)) || 0;
+    return serialized;
   });
 }
 
@@ -716,14 +715,13 @@ export async function listProducts(categoryId) {
 
 export async function getProduct(id) {
   const productId = assertObjectId(id, "المنتج");
-  return cached(`products:one:${productId}`, 60 * 1000, async () => {
-    const [product, byId] = await Promise.all([
-      Product.findById(productId).populate(productPopulate).lean(),
-      loadCategoryMap(),
-    ]);
-    if (!product) throw new ApiError("المنتج غير موجود", 404);
-    return serializeProduct(product, byId);
-  });
+  // No multi-second cache here: deleted/edited products must not linger across instances.
+  const [product, byId] = await Promise.all([
+    Product.findById(productId).populate(productPopulate).lean(),
+    loadCategoryMap(),
+  ]);
+  if (!product) throw new ApiError("المنتج غير موجود", 404);
+  return serializeProduct(product, byId);
 }
 
 async function productPayload(fields, files, current) {
