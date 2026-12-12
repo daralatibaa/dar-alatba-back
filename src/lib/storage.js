@@ -1,5 +1,9 @@
-import { v2 as cloudinary } from "cloudinary";
-import { ApiError } from "./http";
+import { randomUUID } from "node:crypto";
+import { createReadStream } from "node:fs";
+import { access, mkdir, unlink, writeFile } from "node:fs/promises";
+import path from "node:path";
+import { Readable } from "node:stream";
+import { ApiError } from "./http.js";
 
 /** Incoming request hard cap before server-side recompress. */
 const MAX_UPLOAD_BYTES = 2 * 1024 * 1024;
@@ -7,26 +11,33 @@ const MAX_UPLOAD_BYTES = 2 * 1024 * 1024;
 const STORE_MAX_BYTES = 180 * 1024;
 const STORE_MAX_EDGE = 1100;
 
-let cloudinaryConfigured = false;
+const SAFE_FILENAME_RE = /^[a-z0-9]+(?:-[a-z0-9]+)*-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\.(webp|jpg|jpeg|png)$/i;
 
-function configureCloudinary() {
-  if (cloudinaryConfigured) return;
-  const cloudName = process.env.CLOUDINARY_CLOUD_NAME;
-  const apiKey = process.env.CLOUDINARY_API_KEY;
-  const apiSecret = process.env.CLOUDINARY_API_SECRET;
-  if (!cloudName || !apiKey || !apiSecret) {
-    throw new ApiError("إعدادات رفع الصور غير مكتملة", 500);
+function uploadDir() {
+  const configured = String(process.env.UPLOAD_DIR || "").trim();
+  if (!configured) {
+    throw new ApiError("إعدادات رفع الصور غير مكتملة (UPLOAD_DIR)", 500);
   }
-  cloudinary.config({
-    cloud_name: cloudName,
-    api_key: apiKey,
-    api_secret: apiSecret,
-  });
-  cloudinaryConfigured = true;
+  return path.resolve(process.cwd(), configured);
 }
 
-function useBlob() {
-  return Boolean(String(process.env.BLOB_READ_WRITE_TOKEN || "").trim());
+function uploadBaseUrl() {
+  const configured = String(process.env.UPLOAD_BASE_URL || "").trim().replace(/\/+$/, "");
+  if (!configured) {
+    throw new ApiError("إعدادات رفع الصور غير مكتملة (UPLOAD_BASE_URL)", 500);
+  }
+  return configured;
+}
+
+function folderPrefix(folder) {
+  const segments = String(folder || "uploads")
+    .replace(/\\/g, "/")
+    .split("/")
+    .map((part) => part.trim())
+    .filter(Boolean);
+  const last = segments[segments.length - 1] || "uploads";
+  const cleaned = last.toLowerCase().replace(/[^a-z0-9_-]+/g, "-").replace(/^-+|-+$/g, "");
+  return cleaned || "uploads";
 }
 
 function assertImageFile(file) {
@@ -41,25 +52,53 @@ function assertImageFile(file) {
   }
 }
 
-function safeBaseName(file) {
-  return (
-    String(file.name || "image")
-      .toLowerCase()
-      .replace(/\.[^.]+$/, "")
-      .replace(/[^a-z0-9._-]+/g, "-")
-      .replace(/^-+|-+$/g, "")
-      .slice(0, 60) || "image"
-  );
-}
-
-function safeFileName(file, folder, ext = "webp") {
-  const stamp = `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
-  return `${folder}/${stamp}-${safeBaseName(file)}.${ext}`;
+function looksLikeImageBuffer(buffer) {
+  if (!buffer || buffer.length < 12) return false;
+  // WebP: RIFF....WEBP
+  if (
+    buffer[0] === 0x52 &&
+    buffer[1] === 0x49 &&
+    buffer[2] === 0x46 &&
+    buffer[3] === 0x46 &&
+    buffer[8] === 0x57 &&
+    buffer[9] === 0x45 &&
+    buffer[10] === 0x42 &&
+    buffer[11] === 0x50
+  ) {
+    return true;
+  }
+  // PNG
+  if (
+    buffer[0] === 0x89 &&
+    buffer[1] === 0x50 &&
+    buffer[2] === 0x4e &&
+    buffer[3] === 0x47
+  ) {
+    return true;
+  }
+  // JPEG
+  if (buffer[0] === 0xff && buffer[1] === 0xd8 && buffer[2] === 0xff) {
+    return true;
+  }
+  // GIF
+  if (
+    buffer[0] === 0x47 &&
+    buffer[1] === 0x49 &&
+    buffer[2] === 0x46 &&
+    buffer[3] === 0x38
+  ) {
+    return true;
+  }
+  return false;
 }
 
 /** Re-encode every upload to a small WebP before storage. Falls back to original if sharp fails. */
 async function optimizeForStore(file) {
   const input = Buffer.from(await file.arrayBuffer());
+  if (!looksLikeImageBuffer(input)) {
+    throw new ApiError("الملف ليس صورة صالحة");
+  }
+
   const originalType = file.type && file.type.startsWith("image/") ? file.type : "image/jpeg";
   const originalExt = originalType.includes("webp")
     ? "webp"
@@ -97,7 +136,7 @@ async function optimizeForStore(file) {
       return {
         buffer: output,
         contentType: "image/webp",
-        pathname: (folder) => safeFileName(file, folder, "webp"),
+        ext: "webp",
       };
     }
   } catch (error) {
@@ -112,86 +151,137 @@ async function optimizeForStore(file) {
   return {
     buffer: input,
     contentType: originalType,
-    pathname: (folder) => safeFileName(file, folder, originalExt),
+    ext: originalExt,
   };
 }
 
-async function uploadToBlob(file, folder) {
-  const { put } = await import("@vercel/blob");
-  const optimized = await optimizeForStore(file);
-  try {
-    const blob = await put(optimized.pathname(folder), optimized.buffer, {
-      access: "public",
-      contentType: optimized.contentType,
-      token: process.env.BLOB_READ_WRITE_TOKEN,
-      addRandomSuffix: false,
-    });
-    return { url: blob.url, public_id: blob.url };
-  } catch (error) {
-    const detail = String(error?.message || error || "");
-    if (/private store/i.test(detail)) {
-      throw new ApiError(
-        "مخزن Blob مضبوط Private. احذف المتجر وأنشئ Blob جديد بوصول Public عشان صور المتجر تتفتح للزوّار.",
-        503,
-      );
-    }
-    throw new ApiError(detail ? `فشل رفع Blob: ${detail}` : "فشل رفع الصورة على Blob", 502);
-  }
+function contentTypeForExt(ext) {
+  const normalized = String(ext || "").toLowerCase();
+  if (normalized === "webp") return "image/webp";
+  if (normalized === "png") return "image/png";
+  if (normalized === "jpg" || normalized === "jpeg") return "image/jpeg";
+  if (normalized === "gif") return "image/gif";
+  return "application/octet-stream";
 }
 
-async function uploadToCloudinary(file, folder) {
-  configureCloudinary();
-  const optimized = await optimizeForStore(file);
-  let uploaded;
-  try {
-    uploaded = await new Promise((resolve, reject) => {
-      const stream = cloudinary.uploader.upload_stream(
-        {
-          folder,
-          resource_type: "image",
-          format: "webp",
-          transformation: [{ width: STORE_MAX_EDGE, crop: "limit", quality: "auto:eco" }],
-        },
-        (error, result) => {
-          if (error || !result) reject(error || new Error("Upload failed"));
-          else resolve(result);
-        },
-      );
-      stream.end(optimized.buffer);
-    });
-  } catch (error) {
-    const detail = String(error?.message || error || "").trim();
-    if (/disabled/i.test(detail)) {
-      throw new ApiError(
-        "حساب Cloudinary معطّل. أضف BLOB_READ_WRITE_TOKEN من Vercel (دار الأطباء) للرفع على Blob بدلًا منه.",
-        503,
-      );
-    }
-    throw new ApiError(detail ? `فشل رفع الصورة: ${detail}` : "فشل رفع الصورة", 502);
+/** Resolve a safe absolute path under UPLOAD_DIR; throws if invalid. */
+export function resolveUploadPath(filename) {
+  const name = String(filename || "").trim();
+  if (!name || name.includes("/") || name.includes("\\") || name.includes("..")) {
+    throw new ApiError("اسم الملف غير صالح", 400);
   }
-  return { url: uploaded.secure_url, public_id: uploaded.public_id };
+  if (!SAFE_FILENAME_RE.test(name)) {
+    throw new ApiError("اسم الملف غير صالح", 400);
+  }
+
+  const root = uploadDir();
+  const resolved = path.resolve(root, name);
+  const rootWithSep = root.endsWith(path.sep) ? root : `${root}${path.sep}`;
+  if (resolved !== root && !resolved.startsWith(rootWithSep)) {
+    throw new ApiError("مسار غير مسموح", 400);
+  }
+  return resolved;
 }
 
-/** Upload image to Vercel Blob when configured, otherwise Cloudinary. */
+export function isLocalUploadRef(value) {
+  const raw = String(value || "").trim();
+  if (!raw) return false;
+  if (SAFE_FILENAME_RE.test(raw)) return true;
+
+  try {
+    const base = uploadBaseUrl();
+    if (raw === base || raw.startsWith(`${base}/`)) {
+      const filename = raw.slice(base.length).replace(/^\/+/, "");
+      return SAFE_FILENAME_RE.test(filename);
+    }
+  } catch {
+    /* env may be missing during read-only paths */
+  }
+
+  return false;
+}
+
+function filenameFromRef(value) {
+  const raw = String(value || "").trim();
+  if (SAFE_FILENAME_RE.test(raw)) return raw;
+  try {
+    const base = uploadBaseUrl();
+    if (raw.startsWith(`${base}/`)) {
+      return raw.slice(base.length).replace(/^\/+/, "");
+    }
+  } catch {
+    /* ignore */
+  }
+  try {
+    const url = new URL(raw);
+    const part = url.pathname.split("/").filter(Boolean).pop() || "";
+    if (SAFE_FILENAME_RE.test(part)) return part;
+  } catch {
+    /* ignore */
+  }
+  return "";
+}
+
+/** Upload image to persistent local filesystem under UPLOAD_DIR. */
 export async function uploadImage(file, folder = "dar-alatba") {
   assertImageFile(file);
-  if (useBlob()) return uploadToBlob(file, folder);
-  return uploadToCloudinary(file, folder);
+  const optimized = await optimizeForStore(file);
+  if (!looksLikeImageBuffer(optimized.buffer)) {
+    throw new ApiError("الملف ليس صورة صالحة");
+  }
+
+  const prefix = folderPrefix(folder);
+  const publicId = `${prefix}-${randomUUID()}.${optimized.ext}`;
+  const absolutePath = resolveUploadPath(publicId);
+  const dir = uploadDir();
+
+  try {
+    await mkdir(dir, { recursive: true });
+    await writeFile(absolutePath, optimized.buffer, { flag: "wx" });
+  } catch (error) {
+    const detail = String(error?.message || error || "").trim();
+    throw new ApiError(detail ? `فشل رفع الصورة: ${detail}` : "فشل رفع الصورة", 502);
+  }
+
+  return {
+    url: `${uploadBaseUrl()}/${publicId}`,
+    public_id: publicId,
+  };
 }
 
+/** Delete a local upload only. External Cloudinary/Blob refs are left untouched. */
 export async function deleteImage(publicId) {
   if (!publicId) return;
-  const id = String(publicId);
+  if (!isLocalUploadRef(publicId)) return;
+
+  const filename = filenameFromRef(publicId);
+  if (!filename) return;
+
   try {
-    if (id.includes("blob.vercel-storage.com") || id.startsWith("http")) {
-      if (!useBlob()) return;
-      const { del } = await import("@vercel/blob");
-      await del(id, { token: process.env.BLOB_READ_WRITE_TOKEN });
-      return;
-    }
-    configureCloudinary();
-    await cloudinary.uploader.destroy(id);
+    const absolutePath = resolveUploadPath(filename);
+    await unlink(absolutePath);
   } catch (error) {
-    console.error("Image delete failed", error);
+    if (error?.code !== "ENOENT" && error?.name !== "ApiError") {
+      console.error("Image delete failed", error);
+    }
   }
+}
+
+/** Open a stored local image for the public GET route. */
+export async function openUpload(filename) {
+  const absolutePath = resolveUploadPath(filename);
+  try {
+    await access(absolutePath);
+  } catch {
+    throw new ApiError("الصورة غير موجودة", 404);
+  }
+
+  const ext = path.extname(absolutePath).slice(1);
+  const stream = createReadStream(absolutePath);
+  const webStream = Readable.toWeb(stream);
+
+  return {
+    stream: webStream,
+    contentType: contentTypeForExt(ext),
+  };
 }

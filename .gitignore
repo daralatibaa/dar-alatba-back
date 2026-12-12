@@ -24,6 +24,13 @@
 .DS_Store
 *.pem
 
+# local upload scratch (production uses UPLOAD_DIR outside the app)
+/storage/
+/uploads/
+
+# blob migration checkpoints / reports (may contain URLs)
+/scripts/migration-state/
+
 # debug
 npm-debug.log*
 yarn-debug.log*
