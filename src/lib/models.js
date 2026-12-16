@@ -185,6 +185,7 @@ const orderSchema = new mongoose.Schema(
     notes: { type: String, default: "" },
     items: { type: [orderItemSchema], default: [] },
     productsTotal: { type: Number, default: 0, min: 0 },
+    discountAmount: { type: Number, default: 0, min: 0 },
     shippingFee: { type: Number, default: 0, min: 0 },
     embroideryNote: { type: String, default: "" },
     embroideryPrice: { type: Number, default: 0, min: 0 },
@@ -192,6 +193,10 @@ const orderSchema = new mongoose.Schema(
     totalPrice: { type: Number, required: true, min: 0 },
     stockRestored: { type: Boolean, default: false },
     transferImage: { type: imageSchema, default: null },
+    customer: { type: mongoose.Schema.Types.ObjectId, ref: "Customer", default: null },
+    coupon: { type: mongoose.Schema.Types.ObjectId, ref: "Coupon", default: null },
+    couponCode: { type: String, default: "" },
+    couponName: { type: String, default: "" },
     status: { type: String, enum: ["pending", "received", "cancelled", "completed"], default: "pending" },
     completedAt: { type: Date, default: null },
     whatsapp: {
@@ -243,11 +248,53 @@ if (
   mongoose.models.Order &&
   (!mongoose.models.Order.schema.path("paymentMethod") ||
     !mongoose.models.Order.schema.path("stockRestored") ||
+    !mongoose.models.Order.schema.path("discountAmount") ||
     !mongoose.models.Order.schema.path("status").enumValues.includes("cancelled"))
 ) {
   mongoose.deleteModel("Order");
 }
 export const Order = mongoose.models.Order || mongoose.model("Order", orderSchema);
+
+const couponSchema = new mongoose.Schema(
+  {
+    name: { type: String, required: true, trim: true },
+    code: { type: String, required: true, trim: true, uppercase: true, unique: true },
+    discountType: { type: String, enum: ["percent", "fixed"], required: true },
+    discountValue: { type: Number, required: true, min: 0 },
+    appliesTo: { type: String, enum: ["all", "category", "product"], default: "all" },
+    category: { type: mongoose.Schema.Types.ObjectId, ref: "Category", default: null },
+    product: { type: mongoose.Schema.Types.ObjectId, ref: "Product", default: null },
+    startsAt: { type: Date, default: null },
+    endsAt: { type: Date, default: null },
+    isActive: { type: Boolean, default: true },
+    maxUses: { type: Number, default: null, min: 1 },
+    usedCount: { type: Number, default: 0, min: 0 },
+  },
+  { timestamps: true },
+);
+
+couponSchema.index({ isActive: 1, startsAt: 1, endsAt: 1 });
+
+const couponRedemptionSchema = new mongoose.Schema(
+  {
+    coupon: { type: mongoose.Schema.Types.ObjectId, ref: "Coupon", required: true },
+    customer: { type: mongoose.Schema.Types.ObjectId, ref: "Customer", required: true },
+    order: { type: mongoose.Schema.Types.ObjectId, ref: "Order", required: true },
+    code: { type: String, required: true, trim: true, uppercase: true },
+    discountAmount: { type: Number, required: true, min: 0 },
+  },
+  { timestamps: true },
+);
+
+couponRedemptionSchema.index({ coupon: 1, customer: 1 }, { unique: true });
+couponRedemptionSchema.index({ order: 1 }, { unique: true });
+
+if (mongoose.models.Coupon && !mongoose.models.Coupon.schema.path("maxUses")) {
+  mongoose.deleteModel("Coupon");
+}
+export const Coupon = mongoose.models.Coupon || mongoose.model("Coupon", couponSchema);
+export const CouponRedemption =
+  mongoose.models.CouponRedemption || mongoose.model("CouponRedemption", couponRedemptionSchema);
 export const BeonEvent =
   mongoose.models.BeonEvent || mongoose.model("BeonEvent", beonEventSchema);
 

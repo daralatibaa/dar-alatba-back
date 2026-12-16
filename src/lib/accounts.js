@@ -100,6 +100,11 @@ async function findByToken(token) {
   return customer;
 }
 
+/** Require a logged-in customer from a session token (coupon / account-gated flows). */
+export async function requireCustomer(token) {
+  return findByToken(token);
+}
+
 function issueToken(customer) {
   const token = randomBytes(TOKEN_BYTES).toString("hex");
   customer.sessionTokenHash = hashToken(token);

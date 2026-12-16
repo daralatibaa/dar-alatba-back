@@ -2,9 +2,10 @@ import mongoose from "mongoose";
 import { firstFile, requiredText, textValue } from "./body";
 import { sendOrderWhatsapp } from "./beon";
 import { invalidate, invalidatePrefix } from "./cache";
+import { quoteCoupon, redeemCouponForOrder } from "./coupons";
 import { deleteImage, uploadImage } from "./storage";
 import { ApiError } from "./http";
-import { Order, Product } from "./models";
+import { Coupon, CouponRedemption, Order, Product } from "./models";
 import { STORE, shippingFeeFor } from "./store";
 
 function bustOrderCaches() {
@@ -270,7 +271,24 @@ export async function createOrder(fields, files) {
     const shippingFee = await shippingFeeFor(productsTotal);
     const embroideryNote = embroideryNoteFrom(fields, notes);
     const embroideryPrice = embroideryNote ? STORE.embroideryPrice : 0;
-    const payableTotal = productsTotal + shippingFee + embroideryPrice;
+
+    const couponCode = textValue(fields.couponCode || fields.coupon);
+    let discountAmount = 0;
+    let couponMeta = null;
+    if (couponCode) {
+      const quoted = await quoteCoupon({
+        token: fields.token || fields.sessionToken,
+        code: couponCode,
+        lines: lines.map((line) => ({
+          productId: String(line.product),
+          quantity: line.quantity,
+        })),
+      });
+      discountAmount = quoted.discountAmount;
+      couponMeta = quoted;
+    }
+
+    const payableTotal = Math.max(0, productsTotal - discountAmount) + shippingFee + embroideryPrice;
     order = await Order.create({
       customerName,
       customerPhone,
@@ -283,13 +301,28 @@ export async function createOrder(fields, files) {
       embroideryPrice,
       items: lines,
       productsTotal,
+      discountAmount,
       shippingFee,
       payableTotal,
       totalPrice: payableTotal,
       transferImage,
+      customer: couponMeta?.customerId || null,
+      coupon: couponMeta?.coupon?._id || null,
+      couponCode: couponMeta?.code || "",
+      couponName: couponMeta?.name || "",
       status: "pending",
       whatsapp: { status: "pending" },
     });
+
+    if (couponMeta) {
+      await redeemCouponForOrder({
+        couponId: couponMeta.coupon._id,
+        customerId: couponMeta.customerId,
+        orderId: order._id,
+        code: couponMeta.code,
+        discountAmount,
+      });
+    }
 
     try {
       order.whatsapp = await sendOrderWhatsapp(order);
@@ -306,9 +339,26 @@ export async function createOrder(fields, files) {
     return serialize(order);
   } catch (error) {
     await restoreStock(holds);
-    if (order?._id) await Order.deleteOne({ _id: order._id });
+    if (order?._id) {
+      await rollbackCouponRedemption(order._id);
+      await Order.deleteOne({ _id: order._id });
+    }
     if (transferImage?.public_id) await deleteImage(transferImage.public_id);
     throw error;
+  }
+}
+
+async function rollbackCouponRedemption(orderId) {
+  try {
+    const redemption = await CouponRedemption.findOneAndDelete({ order: orderId });
+    if (redemption?.coupon) {
+      await Coupon.updateOne(
+        { _id: redemption.coupon, usedCount: { $gt: 0 } },
+        { $inc: { usedCount: -1 } },
+      );
+    }
+  } catch {
+    /* best-effort rollback */
   }
 }
 
